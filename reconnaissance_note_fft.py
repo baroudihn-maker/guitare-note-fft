@@ -2,8 +2,12 @@
 Reconnaissance d'une note de guitare par FFT.
 
 Lit des enregistrements WAV des 6 cordes à vide, calcule leur spectre par FFT,
-extrait la fréquence dominante de chaque note, puis compare un son de test
-(et une note mystère) à cette référence.
+extrait la fréquence fondamentale de chaque note, puis identifie un son de test
+et une note mystère.
+
+Deux méthodes sont comparées :
+  - pic dominant du spectre (méthode initiale) : souvent une harmonique ;
+  - Harmonic Product Spectrum (HPS) : retrouve la vraie fondamentale.
 
 Prévu pour être exécuté dans Jupyter (lecture audio avec IPython.display).
 """
@@ -12,7 +16,7 @@ import os
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.io import wavfile
-from scipy.fft import fft
+from scipy.fft import fft, rfft, rfftfreq
 from IPython.display import Audio, display
 
 # Définir le dossier contenant les enregistrements audio
@@ -82,23 +86,56 @@ def identifier_frequence_fondamentale(chemin_fichier_audio):
     return frequence_fondamentale
 
 
+# Méthode HPS : on multiplie le spectre par ses versions compressées (x2, x3, x4).
+# Les harmoniques f0, 2f0, 3f0... se superposent toutes en f0, qui ressort nettement.
+def identifier_frequence_hps(chemin_fichier_audio, n_harmoniques=4, fmin=60, fmax=1000):
+    taux_echantillonnage, signal = lire_signal(chemin_fichier_audio)
+    signal = signal.astype(float) * np.hanning(len(signal))   # fenêtre de Hann
+
+    spectre = np.abs(rfft(signal))
+    freq = rfftfreq(len(signal), d=1 / taux_echantillonnage)
+
+    longueur = len(spectre) // n_harmoniques
+    produit = spectre[:longueur].copy()
+    for k in range(2, n_harmoniques + 1):
+        produit *= spectre[::k][:longueur]
+
+    plage = (freq[:longueur] > fmin) & (freq[:longueur] < fmax)
+    return freq[:longueur][plage][np.argmax(produit[plage])]
+
+
+NOMS_NOTES = ['Do', 'Do#', 'Ré', 'Ré#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si']
+
+
+def nom_note(frequence):
+    """Note tempérée la plus proche (La3 = 440 Hz) et écart en cents."""
+    midi = 69 + 12 * np.log2(frequence / 440)
+    midi_proche = int(round(midi))
+    ecart_cents = 100 * (midi - midi_proche)
+    octave = midi_proche // 12 - 2          # notation française : La3 = 440 Hz
+    return f"{NOMS_NOTES[midi_proche % 12]}{octave}", ecart_cents
+
+
 def analyser(son):
     """Écoute, trace et renvoie la fréquence fondamentale d'un fichier."""
     chemin_son = os.path.join(dossier_enregistrements, son)
     display(Audio(chemin_son))
     afficher_signal_temporel(chemin_son)
     afficher_spectre(chemin_son)
-    f0 = identifier_frequence_fondamentale(chemin_son)
-    print(f"Fréquence fondamentale de {son}: {f0:.1f} Hz")
+    f_pic = identifier_frequence_fondamentale(chemin_son)
+    f0 = identifier_frequence_hps(chemin_son)
+    note, cents = nom_note(f0)
+    print(f"{son}: pic dominant = {f_pic:.1f} Hz | fondamentale (HPS) = {f0:.1f} Hz"
+          f" -> {note} ({cents:+.0f} cents)")
     return f0
 
 
 def comparer(nom, f_inconnue, references, noms_references):
-    """Compare une fréquence aux fréquences de référence (tolérance 10 %)."""
+    """Compare une fréquence aux cordes à vide (tolérance 3 %, soit un demi-ton environ)."""
     print(f"\n--- Comparaison de {nom} ---")
     trouve = False
     for i, (f_ref, nom_ref) in enumerate(zip(references, noms_references)):
-        if np.isclose(f_inconnue, f_ref, rtol=0.1):
+        if np.isclose(f_inconnue, f_ref, rtol=0.03):
             print(f"{nom} correspond au {i+1}e son ({nom_ref}).")
             trouve = True
         else:
